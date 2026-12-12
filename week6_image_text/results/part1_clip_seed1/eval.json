@@ -1,0 +1,29 @@
+{
+ "zero_shot_mnist": 0.973800003528595,
+ "scenes": {
+  "one digit, seen pair": {
+   "accuracy": 0.9767038413878563,
+   "n": 4035
+  },
+  "one digit, held-out pair": {
+   "accuracy": 0.8773869346733668,
+   "n": 995
+  },
+  "two digits, both seen": {
+   "accuracy": 0.7235238987816307,
+   "n": 3201
+  },
+  "two digits, one or two held out": {
+   "accuracy": 0.5816845675522895,
+   "n": 1769
+  }
+ },
+ "colours swapped": {
+  "accuracy": 0.9861495494842529,
+  "n": 3971
+ },
+ "digits swapped": {
+  "accuracy": 0.8331625461578369,
+  "n": 4879
+ }
+}

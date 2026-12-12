@@ -1,0 +1,10 @@
+# Week 6 - Pictures and sentences (MNIST scenes, then a ready-made CLIP)
+# pip install -r requirements.txt
+torch
+torchvision
+matplotlib
+numpy
+trackio
+transformers          # only for the two demos (the ready-made CLIP; ~600 MB download on first run)
+huggingface-hub<2     # transformers' newest release wants 2.x, which breaks trackio
+opencv-python         # only for demo_video_search.py
