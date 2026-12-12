@@ -139,9 +139,10 @@ class Block(nn.Module):
         may read from it: its column of the attention table is switched off.
         Shapes for the image side: (B, 65, 128); for the text side: (B, 9, 128)."""
         B, N, D = h.shape
-        q, k, v = self.qkv(h).chunk(3, dim=-1)                # each (B, N, 128)
-        q, k, v = [m.view(B, N, self.heads, D // self.heads).transpose(1, 2)
-                   for m in (q, k, v)]                        # 4 heads of 32: each (B, 4, N, 32)
+        # TODO: review how to get q k v 
+        q , k , v = []
+        # 
+        # 
         mask = None if keep is None else keep[:, None, None, :]   # (B, 1, 1, N): the same for every head and row
         out = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)   # (B, 4, N, 32)
         out = out.transpose(1, 2).reshape(B, N, D)            # the 4 heads side by side again: (B, N, 128)
@@ -171,11 +172,12 @@ class ImageEncoder(nn.Module):
         self.out = nn.Linear(dim, out_dim)
 
     def forward(self, x):
+        # TODO
         h = self.patchify(x)                                 # (B, 128, 8, 8)
-        h = h.flatten(2).transpose(1, 2)                     # (B, 64, 128): 64 tokens
-        cls = self.cls.expand(len(x), -1, -1)                # (B, 1, 128)
-        h = torch.cat([cls, h], dim=1)                       # (B, 65, 128): [CLS] first
-        h = h + self.pos                                     # + position table
+        # h = h.flatten(_).transpose(_, _)                   # (B, 64, 128): 64 tokens
+        cls = self.cls.expand(len(x), -1, -1)                # cls hsa the shape of (B, 1, 128)
+        # h = concat h with cls ?                  # (B, 65, 128): [CLS] first
+        # h = add h with position table ?                                 # + position table
         for block in self.blocks:
             h = block(h)                                     # (B, 65, 128)
         h = self.norm(h[:, 0])                               # LN, keep [CLS]: (B, 128)
@@ -187,6 +189,7 @@ class TextEncoder(nn.Module):
 
     def __init__(self, dim=128, depth=4, heads=4, out_dim=64, word_std=0.02):
         super().__init__()
+        ## TODO: explain what's nn.Embedding doing ?
         self.words = nn.Embedding(len(VOCAB), dim)                       # one row per word
         nn.init.normal_(self.words.weight, std=word_std)                 # as small as the position table (CLIP's init)
         self.pos = nn.Parameter(torch.randn(1, MAX_LEN, dim) * 0.02)     # first word, second word, ...
@@ -213,10 +216,13 @@ class MiniCLIP(nn.Module):
         self.log_scale = nn.Parameter(torch.tensor(math.log(1 / 0.07)))
 
     def encode_images(self, images):
-        return F.normalize(self.image_encoder(images), dim=-1)          # divide by its length
+        # TODO: normalization: look up F.normalize 
+        img_token = self.image_encoder(images)
+        return img_token        
 
     def encode_text(self, ids):
-        return F.normalize(self.text_encoder(ids), dim=-1)
+        txt_token = self.text_encoder(ids)
+        return txt_token
 
     def scale(self):
         return self.log_scale.exp().clamp(max=100)                      # CLIP's cap: temperature >= 0.01
@@ -230,12 +236,14 @@ def clip_loss(img, txt, scale, negatives=None):
     (--hard-negatives). They become M extra columns, wrong for every picture.
     They join the rows' question only: a caption with no picture has no
     column question of its own to ask."""
-    logits = scale * img @ txt.T                             # (B, B): row i = picture i vs every caption
+    # TODO: calculate loss 
+    # logits = scale * img inner product with txt            # (B, B): row i = picture i vs every caption, look up @ and .T operation 
     target = torch.arange(len(img), device=img.device)       # picture i's caption is caption i: the diagonal
     by_col = F.cross_entropy(logits.T, target)               # each caption: which picture?
     if negatives is not None:
-        extra = scale * img @ negatives.T                    # (B, M)
-        logits = torch.cat([logits, extra], dim=1)           # (B, B + M): the right answer is still column i
+        # extra_logits = scale * img inner product with negatives
+        # logits = torch.cat([_, _], dim=_)           # (B, B + M): the right answer is still column i
+        pass
     by_row = F.cross_entropy(logits, target)                 # each picture: which caption?
     return (by_row + by_col) / 2
 
