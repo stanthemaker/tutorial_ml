@@ -1,9 +1,8 @@
 """Week 6 Part 1 - Mini-CLIP: one space for pictures and sentences.
 
-    python part1_mini_clip.py --check                        # test the code in seconds: no data, no training
-    python part1_mini_clip.py                                # train with hard negatives (WORD ORDER), then grade
-    python part1_mini_clip.py --no-hard-negatives            # the same without them: the plain CLIP loss
-    python part1_mini_clip.py --eval [--no-hard-negatives]   # grade the saved checkpoint, no training
+    python part1_mini_clip.py --check                     # test the code in seconds: no data, no training
+    python part1_mini_clip.py                             # train, then grade
+    python part1_mini_clip.py --eval                      # grade the saved checkpoint, no training
     trackio show --project week6-image-text
 
 THE IDEA
@@ -71,10 +70,9 @@ The loss only teaches what the batch makes the model tell apart. In a batch of
 another order, so nothing rewards reading the order, and a model trained on
 random batches alone does not learn it. Real CLIP has the same weakness.
 
-Hard negatives put those captions in the batch on purpose: for every two-digit
-caption, two shuffled copies (colours swapped, digits swapped) are added as
-extra wrong answers (see clip_loss). They are on by default; everything else is
-the same with --no-hard-negatives, which trains on random batches alone.
+So we put those captions in the batch on purpose, as hard negatives: for every
+two-digit caption, two shuffled copies (colours swapped, digits swapped) are
+added as extra wrong answers (see clip_loss).
 
 One detail that matters: the word table starts as small as the position table
 (std 0.02, as in CLIP). nn.Embedding's default is std 1.0, 50 times larger; then
@@ -83,10 +81,10 @@ hard negatives.
 
 OUTPUT
 ------
-  checkpoints/part1_clip_hard.pt              overwritten after every epoch (part1_clip.pt with --no-hard-negatives)
-  results/part1_clip_hard/train_log.json      per-epoch loss, accuracy, seconds
-  results/part1_clip_hard/eval.json           the grades printed at the end
-  results/part1_clip_hard/similarity_XX.png   the table above, for 8 test pictures, after epoch XX
+  checkpoints/part1_clip.pt              overwritten after every epoch
+  results/part1_clip/train_log.json      per-epoch loss, accuracy, seconds
+  results/part1_clip/eval.json           the grades printed at the end
+  results/part1_clip/similarity_XX.png   the table above, for 8 test pictures, after epoch XX
 """
 
 import argparse
@@ -229,22 +227,20 @@ class MiniCLIP(nn.Module):
         return self.log_scale.exp().clamp(max=100)                      # CLIP's cap: temperature >= 0.01
 
 
-def clip_loss(img, txt, scale, negatives=None):
+def clip_loss(img, txt, scale, negatives):
     """img, txt: (B, 64), row i of each from the same picture-caption pair.
     See THE LOSS at the top.
 
-    negatives (M, 64), optional: extra captions that belong to no picture
-    (hard negatives, on unless --no-hard-negatives). They become M extra columns, wrong for every picture.
-    They join the rows' question only: a caption with no picture has no
-    column question of its own to ask."""
+    negatives (M, 64): the hard negatives, extra captions that belong to no
+    picture (see WORD ORDER at the top). They become M extra columns, wrong for
+    every picture. They join the rows' question only: a caption with no picture
+    has no column question of its own to ask."""
     # TODO: calculate loss 
     # logits = scale * img inner product with txt            # (B, B): row i = picture i vs every caption, look up @ and .T operation 
     target = torch.arange(len(img), device=img.device)       # picture i's caption is caption i: the diagonal
     by_col = F.cross_entropy(logits.T, target)               # each caption: which picture?
-    if negatives is not None:
-        # extra_logits = scale * img inner product with negatives
-        # logits = torch.cat([_, _], dim=_)           # (B, B + M): the right answer is still column i
-        pass
+    # extra_logits = scale * img inner product with negatives
+    # logits = torch.cat([_, _], dim=_)           # (B, B + M): the right answer is still column i
     by_row = F.cross_entropy(logits, target)                 # each picture: which caption?
     return (by_row + by_col) / 2
 
@@ -375,19 +371,13 @@ def parse_args():
     p.add_argument("--patch", type=int, default=8)
     p.add_argument("--out-dim", type=int, default=64, help="size of the shared space")
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--hard-negatives", action=argparse.BooleanOptionalAction, default=True,
-                   help="add every two-digit caption with its words shuffled as an extra wrong answer "
-                        "(on by default; --no-hard-negatives turns it off)")
     p.add_argument("--word-std", type=float, default=0.02,
                    help="spread of the word table at the start (nn.Embedding's own default is 1.0)")
     p.add_argument("--project", default="week6-image-text")
-    p.add_argument("--name", default=None, help="checkpoint and results name "
-                   "(default: part1_clip_hard, or part1_clip with --no-hard-negatives)")
+    p.add_argument("--name", default=NAME, help="checkpoint and results name")
     p.add_argument("--eval", action="store_true", help="grade the saved checkpoint, no training")
     p.add_argument("--check", action="store_true", help="test the code in seconds, no data")
-    args = p.parse_args()
-    args.name = args.name or (NAME + "_hard" if args.hard_negatives else NAME)
-    return args
+    return p.parse_args()
 
 
 def build(c):
@@ -427,13 +417,12 @@ def train(model, args, device):
 
             img = model.encode_images(images)                # (B, 64)
             txt = model.encode_text(ids)                     # (B, 64)
-            neg = None
-            if args.hard_negatives:                          # each two-digit caption, words shuffled (common.py)
-                # Swapping colours can make a held-out pair ("a blue 2"). Leave those out: the
-                # model must never see a held-out pair in training, not even as a wrong answer.
-                shuffled = [s for c in captions if len(c.split()) > 3
-                            for s in shuffled_captions(c) if s is not None and not mentions_held_out(s)]
-                neg = model.encode_text(tokenize(shuffled).to(device))   # (M, 64), M is about B
+            # hard negatives: each two-digit caption, words shuffled (common.py).
+            # Swapping colours can make a held-out pair ("a blue 2"). Leave those out: the
+            # model must never see a held-out pair in training, not even as a wrong answer.
+            shuffled = [s for c in captions if len(c.split()) > 3
+                        for s in shuffled_captions(c) if s is not None and not mentions_held_out(s)]
+            neg = model.encode_text(tokenize(shuffled).to(device))   # (M, 64), M is about B
             loss = clip_loss(img, txt, model.scale(), neg)
 
             opt.zero_grad(set_to_none=True)
@@ -510,24 +499,20 @@ def check():
 
     print("2. clip_loss")
     img, txt = F.normalize(torch.randn(5, 64), dim=-1), F.normalize(torch.randn(5, 64), dim=-1)
+    neg = F.normalize(torch.randn(3, 64), dim=-1)            # 3 hard negatives
     scale = torch.tensor(10.0)
-    S = scale * img @ txt.T
+    S = scale * img @ txt.T                                  # (5, 5)
+    rows = torch.cat([S, scale * img @ neg.T], dim=1)        # (5, 8): each picture's row, plus the 3 extras
     by_hand = 0.0
     for i in range(5):                                       # one picture and one caption at a time
-        by_hand += -torch.log(S[i].exp()[i] / S[i].exp().sum()) / 10
-        by_hand += -torch.log(S[:, i].exp()[i] / S[:, i].exp().sum()) / 10
-    mark(torch.allclose(clip_loss(img, txt, scale), by_hand, atol=1e-5), "same number as a loop, one pair at a time")
-    neg = F.normalize(torch.randn(3, 64), dim=-1)
-    rows = torch.cat([S, scale * img @ neg.T], dim=1)        # (5, 8): 3 extra wrong captions per picture
-    by_hand = 0.0
-    for i in range(5):
         by_hand += -torch.log(rows[i].exp()[i] / rows[i].exp().sum()) / 10
         by_hand += -torch.log(S[:, i].exp()[i] / S[:, i].exp().sum()) / 10
     mark(torch.allclose(clip_loss(img, txt, scale, neg), by_hand, atol=1e-5),
-         "with 3 hard negatives: same number as the loop, rows widened to 8 captions")
+         "same number as a loop, one pair at a time (rows: 5 captions + 3 hard negatives)")
     same = F.normalize(torch.ones(5, 64), dim=-1)
-    mark(abs(clip_loss(same, same, scale).item() - math.log(5)) < 1e-5,
-         f"everything identical -> log(5) = {math.log(5):.4f}, a 1-in-5 guess")
+    guess = (math.log(8) + math.log(5)) / 2
+    mark(abs(clip_loss(same, same, scale, same[:3]).item() - guess) < 1e-5,
+         f"everything identical -> a guess: (log 8 + log 5) / 2 = {guess:.4f}")
 
     print("3. the whole model")
     model = MiniCLIP().eval()
