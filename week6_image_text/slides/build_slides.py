@@ -61,9 +61,11 @@ from common import (CANVAS, CLS, COLOURS, MAX_LEN, PAD, VOCAB, Scenes, held_out_
 
 RESULTS = os.path.join(WEEK6, "results")
 OUT = os.path.join(HERE, "week6_image_text.pptx")
-RUNS = {"base": "part1_clip", "hard": "part1_clip_hard",
-        "base_seed1": "part1_clip_seed1", "hard_seed1": "part1_clip_hard_seed1",
-        "wordstd1": "part1_clip_hard_wordstd1"}
+# part1_mini_clip.py always trains with hard negatives. The *_no_hard_negatives runs are the same code with
+# the two lines that add them (extra and torch.cat in clip_loss) left out: the "without" of Results.
+RUNS = {"base": "part1_clip_no_hard_negatives", "hard": "part1_clip",
+        "base_seed1": "part1_clip_no_hard_negatives_seed1", "hard_seed1": "part1_clip_seed1",
+        "wordstd1": "part1_clip_wordstd1"}
 
 # ------------------------------------------------------------------ palette (as weeks 3-5)
 
@@ -580,7 +582,8 @@ def model_walk(model, fresh):
              soft=(scale * S[0]).softmax(0).numpy(), soft1=S[0].softmax(0).numpy(), loss=both(scale * S),
              S0=S0.numpy(), scale0=float(fresh.scale()), soft0=(fresh.scale() * S0[0]).softmax(0).numpy(),
              loss0=both(fresh.scale() * S0))
-    assert abs(both(scale * S) - float(P1.clip_loss(img, txt, model.scale()))) < 1e-5     # the code's loss
+    none = txt[:0]                                                     # (0, 64): no hard negatives, M = 0
+    assert abs(both(scale * S) - float(P1.clip_loss(img, txt, model.scale(), none))) < 1e-5     # the code's loss
     # one two-digit picture against its own caption, the same words shuffled, and the other captions
     k = len(one)
     colours, digits = shuffled_captions(captions_[k])
@@ -626,7 +629,7 @@ def row_gradient(c, t):
 
 
 @torch.no_grad()
-def scale_study(model, batch, hard_negatives, n_batches=20, seed=123):
+def scale_study(model, batch, n_batches=20, seed=123):
     """The trained encoders frozen, only t changed: the mean loss on fresh training batches for every t,
     the same loss the model was trained with (hard negatives built as in part1_mini_clip.py's train()).
     Also how many pictures per batch share their caption's meaning with another picture in it."""
@@ -635,11 +638,9 @@ def scale_study(model, batch, hard_negatives, n_batches=20, seed=123):
     rows, dups = [], []
     for _ in range(n_batches):
         images, captions_, canonical = scenes.sample(batch, generator=g)
-        neg = None
-        if hard_negatives:
-            shuffled = [s for c in captions_ if len(c.split()) > 3
-                        for s in shuffled_captions(c) if s is not None and not mentions_held_out(s)]
-            neg = model.encode_text(tokenize(shuffled))
+        shuffled = [s for c in captions_ if len(c.split()) > 3
+                    for s in shuffled_captions(c) if s is not None and not mentions_held_out(s)]
+        neg = model.encode_text(tokenize(shuffled))
         rows.append((model.encode_images(images), model.encode_text(tokenize(captions_)), neg))
         dups.append(sum(canonical.count(c) > 1 for c in canonical))
     ts = np.arange(5.0, 100.01, 0.5)
@@ -1852,12 +1853,12 @@ def model_section(prs, tmp, model, fresh, img_shapes, txt_shapes, logs):
 
         # t during training
         temps = {k: [1 / x for x in logs[k]["temperature"]] for k in logs if logs.get(k) and logs[k].get("temperature")}
-        ts, losses, dup = scale_study(model, batch, hard_negatives=True)
+        ts, losses, dup = scale_study(model, batch)
         best = float(ts[int(np.argmin(losses))])
         near = ts[losses <= losses.min() + 0.005]
         final = w["scale"]
         assert abs(temps["hard"][-1] - final) < 0.05                # the log and the checkpoint agree
-        runs = [("with hard negatives (the default), seed 0", temps["hard"], C_WARM, "-")]
+        runs = [("with hard negatives, seed 0", temps["hard"], C_WARM, "-")]
         if "base" in temps:
             runs.append(("without hard negatives, seed 0", temps["base"], C_COOL, "-"))
         finals = [v[-1] for v in temps.values()]
@@ -1880,18 +1881,17 @@ def model_section(prs, tmp, model, fresh, img_shapes, txt_shapes, logs):
                       "The trained model")
 
     code_slide(prs, "THE MODEL", "Step 7 in code: the loss", "part1_mini_clip.py", [
-        "def clip_loss(img, txt, scale, negatives=None):",
+        "def clip_loss(img, txt, scale, negatives):",
         ("    logits = scale * img @ txt.T                             # (B, B): row i = picture i vs every caption",),
         "    target = torch.arange(len(img), device=img.device)       # picture i's caption is caption i: the diagonal",
         ("    by_col = F.cross_entropy(logits.T, target)               # each caption: which picture?",),
-        "    if negatives is not None:",
-        "        extra = scale * img @ negatives.T                    # (B, M)",
-        "        logits = torch.cat([logits, extra], dim=1)           # (B, B + M): the right answer is still column i",
+        "    extra = scale * img @ negatives.T                        # (B, M)",
+        "    logits = torch.cat([logits, extra], dim=1)               # (B, B + M): the right answer is still column i",
         ("    by_row = F.cross_entropy(logits, target)                 # each picture: which caption?",),
         "    return (by_row + by_col) / 2",
     ], note="img and txt already have length 1 (step 5), so img @ txt.T is every cosine at once (step 6). "
-            "negatives is for the word-order fix in Results (hard negatives); without it, these are the lines of the "
-            "formula on the 4-picture slide.", size=13, step=7)
+            "extra and torch.cat add the hard negatives, the word-order fix in Results; without those two lines, "
+            "this is the formula on the 4-picture slide.", size=13, step=7)
 
     code_slide(prs, "TRAINING", "One training step", "part1_mini_clip.py", [
         "images, captions, canonical = scenes.sample(args.batch_size, generator=g)",
@@ -1906,7 +1906,7 @@ def model_section(prs, tmp, model, fresh, img_shapes, txt_shapes, logs):
         "opt.step()",
         "sched.step()",
     ], note=f"Batch {batch}, AdamW, learning rate up to 5e-4 then down (OneCycle), 40 epochs of 60,000 "
-            "pictures each. neg: the hard negatives (Results); None with --no-hard-negatives.")
+            "pictures each. neg: the hard negatives (Results).")
 
 
 ERROR_KINDS = ["right", "the same words in another order", "a digit read wrong", "a colour read wrong",
@@ -1958,8 +1958,8 @@ def results_section(prs, tmp, model, hard, logs, evals):
     fail on word order, because random batches almost never contrast it; hard negatives put that contrast in."""
     from common import all_captions
     section_slide(prs, "PART 1", "Results",
-                  "First trained without hard negatives (python part1_mini_clip.py --no-hard-negatives), to see "
-                  "what goes wrong. Then with them, as the code does by default.")
+                  "First trained without hard negatives, to see what goes wrong. Then with them, as "
+                  "part1_mini_clip.py does.")
     images_t, _, canonical_t = test_scenes(torch.device("cpu"))
     candidates = all_captions()
     n_one = sum(split_caption(c)[1] is None for c in candidates)
@@ -1986,7 +1986,9 @@ def results_section(prs, tmp, model, hard, logs, evals):
             f"against \"a white 0\" ... \"a white 9\": {pct(eb['zero_shot_mnist'], 2)}, with no classifier trained.",
         ], top=Inches(6.05), size=14)
     else:
-        not_run_slide(prs, "RESULTS", "Training, and how we grade", ["python part1_mini_clip.py --no-hard-negatives"],
+        not_run_slide(prs, "RESULTS", "Training, and how we grade",
+                      ["python part1_mini_clip.py --name part1_clip_no_hard_negatives   (extra and torch.cat "
+                       "commented out of clip_loss)"],
                       "The training log")
 
     # ------------------------------------------------ one digit
@@ -2062,8 +2064,8 @@ def results_section(prs, tmp, model, hard, logs, evals):
         ("eq", EQ_HARD, 24),
         ("note", "z_ij = t x the cosine, as before. c-tilde_m: the M extra captions. They belong to no picture, so "
                  "they join the rows only. The same idea as NegCLIP, from the same paper (Yuksekgonul et al., 2023)."),
-        ("text", "part1_mini_clip.py does this by default; --no-hard-negatives turns it off, everything else "
-                 "identical."),
+        ("text", "part1_mini_clip.py always does this. To see the problem yourself, comment out the two lines in "
+                 "clip_loss that add the extra columns, and train again."),
     ], tmp)
 
     leak_from = "a blue 3 left of a red 2"
@@ -2071,18 +2073,16 @@ def results_section(prs, tmp, model, hard, logs, evals):
     never = "a {} {}".format(*split_caption(leak)[2])
     assert not mentions_held_out(leak_from) and mentions_held_out(never)
     code_slide(prs, "RESULTS", "The fix in code", "part1_mini_clip.py", [
-        "neg = None",
-        ("if args.hard_negatives:                          # each two-digit caption, words shuffled (common.py)",),
-        ("    shuffled = [s for c in captions if len(c.split()) > 3",),
-        ("                for s in shuffled_captions(c) if s is not None and not mentions_held_out(s)]",),
-        ("    neg = model.encode_text(tokenize(shuffled).to(device))   # (M, 64), M is about B",),
+        "# hard negatives: each two-digit caption, words shuffled (common.py).",
+        ("shuffled = [s for c in captions if len(c.split()) > 3",),
+        ("            for s in shuffled_captions(c) if s is not None and not mentions_held_out(s)]",),
+        ("neg = model.encode_text(tokenize(shuffled).to(device))   # (M, 64), M is about B",),
         "loss = clip_loss(img, txt, model.scale(), neg)",
         "",
-        "def clip_loss(img, txt, scale, negatives=None):",
+        "def clip_loss(img, txt, scale, negatives):",
         "    logits = scale * img @ txt.T                             # (B, B): row i = picture i vs every caption",
-        ("    if negatives is not None:",),
-        ("        extra = scale * img @ negatives.T                    # (B, M)",),
-        ("        logits = torch.cat([logits, extra], dim=1)           # (B, B + M): the right answer is still column i",),
+        ("    extra = scale * img @ negatives.T                        # (B, M)",),
+        ("    logits = torch.cat([logits, extra], dim=1)               # (B, B + M): the right answer is still column i",),
     ], note=f"not mentions_held_out(s): swapping the colours of \"{leak_from}\" gives \"{leak}\", and \"{never}\" "
             "is never shown in training. Left in, the model would learn that it is always wrong.", size=13)
 
@@ -2096,7 +2096,7 @@ def results_section(prs, tmp, model, hard, logs, evals):
         header(s, "RESULTS", f"With hard negatives: two digits right {pct(b_['share']['right'], 0)} -> "
                              f"{pct(h_['share']['right'], 0)}")
         end = table_block(s, Inches(1.95), [f"the {b_['n']:,} two-digit test pictures, top caption",
-                                            "without", "with (default)"], rows,
+                                            "without", "with"], rows,
                           widths=[2.6, 1.2, 1.4], size=15, row_h=0.42)
         said = [f"Word-order errors almost vanish ({pct(b_['share'][order])} -> {pct(h_['share'][order])}): "
                 "that is most of the gain."]
@@ -2147,8 +2147,8 @@ def build():
     prs.slide_width, prs.slide_height = W, H
     torch.manual_seed(0)
 
-    plain = load_model(RUNS["base"])                          # --no-hard-negatives: Results' "without"
-    hard = load_model(RUNS["hard"])                           # the default run: every slide before Results
+    plain = load_model(RUNS["base"])                          # hard negatives left out: Results' "without"
+    hard = load_model(RUNS["hard"])                           # what part1_mini_clip.py trains: every slide before Results
     logs = {k: load_json(v, "train_log.json") for k, v in RUNS.items()}
     evals = {k: load_json(v, "eval.json") for k, v in RUNS.items()}
     fresh = P1.MiniCLIP().eval()                              # for shapes and sizes: no training needed
