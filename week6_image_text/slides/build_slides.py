@@ -626,18 +626,24 @@ def row_gradient(c, t):
 
 
 @torch.no_grad()
-def scale_study(model, batch, n_batches=20, seed=123):
-    """The trained encoders frozen, only t changed: the mean loss on fresh training batches for every t.
+def scale_study(model, batch, hard_negatives, n_batches=20, seed=123):
+    """The trained encoders frozen, only t changed: the mean loss on fresh training batches for every t,
+    the same loss the model was trained with (hard negatives built as in part1_mini_clip.py's train()).
     Also how many pictures per batch share their caption's meaning with another picture in it."""
     scenes = Scenes(torch.device("cpu"))
     g = torch.Generator().manual_seed(seed)
     rows, dups = [], []
     for _ in range(n_batches):
         images, captions_, canonical = scenes.sample(batch, generator=g)
-        rows.append((model.encode_images(images), model.encode_text(tokenize(captions_))))
+        neg = None
+        if hard_negatives:
+            shuffled = [s for c in captions_ if len(c.split()) > 3
+                        for s in shuffled_captions(c) if s is not None and not mentions_held_out(s)]
+            neg = model.encode_text(tokenize(shuffled))
+        rows.append((model.encode_images(images), model.encode_text(tokenize(captions_)), neg))
         dups.append(sum(canonical.count(c) > 1 for c in canonical))
     ts = np.arange(5.0, 100.01, 0.5)
-    losses = np.array([np.mean([float(P1.clip_loss(i, c, torch.tensor(t))) for i, c in rows]) for t in ts])
+    losses = np.array([np.mean([float(P1.clip_loss(i, c, torch.tensor(t), n)) for i, c, n in rows]) for t in ts])
     return ts, losses, float(np.mean(dups))
 
 
@@ -1228,6 +1234,41 @@ def fig_block(path, n_img, n_txt, dim, depth):
     return save(fig, path)
 
 
+def fig_keep_project(path, n_img, n_txt, dim, out_dim, caption_):
+    """Steps 3 and 4, both sides: keep token 0, LN, then the Linear, with code names."""
+    words = [VOCAB[i] for i in tokenize([caption_])[0].tolist()]
+    assert len(words) == n_txt
+    fig, ax = canvas(12, 2.75, (0, 24), (0.2, 5.7))
+    bw, bh, step = 1.4, 0.95, 1.55
+    xl, wl, xp, wp, xo, wo = 14.6, 1.5, 16.7, 2.6, 19.9, 2.6             # LN, Linear, the output
+    rows = [(4.1, "image encoder", ["[CLS]", "patch 0", "patch 1", "...", f"patch {n_img - 2}"], n_img),
+            (1.2, "text encoder", words, n_txt)]
+    for y, name, items, n in rows:
+        ax.text(0, y + bh + 0.2, f"{name}, after the blocks: {n} tokens, {dim} numbers each", ha="left",
+                va="bottom", fontsize=13, color=C_INK)
+        for i, lab in enumerate(items):
+            if lab == "...":
+                ax.text(i * step + bw / 2, y + bh / 2, "...", ha="center", va="center", fontsize=16, color=C_GREY)
+            elif i == 0:
+                box(ax, 0, y, bw, bh, lab, C_WARM, fs=12)
+            else:
+                box(ax, i * step, y, bw, bh, lab, C_DATA, fs=12, tc=C_INK, alpha=0.35)
+        yl = y - 0.45                                                   # token 0 goes under the row to LN
+        ax.plot([bw / 2, bw / 2, xl + wl / 2], [y, yl, yl], color=C_WARM, lw=1.8)
+        arrow(ax, (xl + wl / 2, yl), (xl + wl / 2, y), color=C_WARM, lw=1.8)
+        ax.text(bw / 2 + 0.3, yl - 0.1, f"keep token 0, h[:, 0]; the other {n - 1} are dropped", ha="left",
+                va="top", fontsize=12, color=C_WARM)
+        box(ax, xl, y, wl, bh, "LN", C_COOL, fs=13)
+        box(ax, xp, y, wp, bh, f"Linear\n{dim} -> {out_dim}", C_COOL, fs=13)
+        box(ax, xo, y, wo, bh, f"{out_dim} numbers", C_DATA, fs=13)
+        arrow(ax, (xl + wl, y + bh / 2), (xp, y + bh / 2), lw=1.3)
+        arrow(ax, (xp + wp, y + bh / 2), (xo, y + bh / 2), lw=1.3)
+        code_label(ax, xl + wl / 2, y + bh + 0.05, "self.norm", fs=11.5)
+        code_label(ax, xp + wp / 2, y + bh + 0.05, "self.out", fs=11.5)
+        ax.text(xo + wo + 0.15, y + bh / 2, "to\nstep 5", ha="left", va="center", fontsize=12, color=C_GREY)
+    return save(fig, path)
+
+
 def fig_cls_attention(path, model, images, blocks):
     """Row 1: the pictures. Then one row per block: how much [CLS] reads from each patch (heads averaged)."""
     weights = image_attention(model, images)
@@ -1625,8 +1666,7 @@ def model_section(prs, tmp, model, fresh, img_shapes, txt_shapes, logs):
         f"parameters each side, {pct(blk / img_params, 0)} of the image encoder and {pct(blk / txt_params, 0)} "
         "of the text encoder.",
         f"A block gives back as many tokens as it gets ({n_img} or {n_txt}). Step 3 keeps one, token 0 ([CLS] or "
-        f"<cls>). Step 4, a Linear, brings both sides to the same {out_dim} numbers. (CLIP's two sides are 768 "
-        "and 512 wide; its Linear brings both to 512.)",
+        f"<cls>). Step 4, a Linear, brings both sides to the same {out_dim} numbers.",
         "The sides never read each other: no attention between pixels and words. They meet only at step 6. "
         "Step 7, in training only, is what makes a picture and its caption point the same way.",
     ], size=14.5, img_top=Inches(1.75))
@@ -1666,6 +1706,22 @@ def model_section(prs, tmp, model, fresh, img_shapes, txt_shapes, logs):
                  f"\"{cap}\" with its {n_pad} pads gives exactly the same {out_dim} numbers as \"{cap}\" alone, "
                  "with no pads."),
     ], tmp, step=2)
+
+    # ------------------------------------------------ steps 3 and 4
+    last2 = in_source("h = self.norm(h[:, 0])", "return self.out(h)")
+    picture_and_bullets(prs, "THE MODEL", "Steps 3 and 4: keep token 0, then a Linear",
+                        fig_keep_project(os.path.join(tmp, "keep.png"), n_img, n_txt, dim, out_dim, cap),
+                        Inches(2.55), [
+        (("Step 3: ", "steps 5 and 6 need one vector. Keep token 0, [CLS] or <cls>: attention let it read all "
+                      "the others. Then one more LayerNorm, as a block's LNs come before attention and the MLP, "
+                      "not after."), "headed"),
+        (("Step 4: ", f"a Linear({dim} -> {out_dim}) per side, its own weights. Our sides are both {dim} wide, so "
+                      "it is not there to make them match: CLIP has it because its sides are 768 and 512 wide, "
+                      "and both go to 512."), "headed"),
+        ("The last two lines of both encoders:", "note"),
+        (last2[0], "mono"),
+        (last2[1], "mono"),
+    ], size=15, img_top=Inches(1.85), step=(3, 4))
 
     # ------------------------------------------------ steps 5 and 6
     dot = "\u00a0\u00b7\u00a0"
@@ -1796,20 +1852,21 @@ def model_section(prs, tmp, model, fresh, img_shapes, txt_shapes, logs):
 
         # t during training
         temps = {k: [1 / x for x in logs[k]["temperature"]] for k in logs if logs.get(k) and logs[k].get("temperature")}
-        ts, losses, dup = scale_study(model, batch)
+        ts, losses, dup = scale_study(model, batch, hard_negatives=True)
         best = float(ts[int(np.argmin(losses))])
         near = ts[losses <= losses.min() + 0.005]
         final = w["scale"]
-        assert abs(temps["base"][-1] - final) < 0.05                # the log and the checkpoint agree
-        runs = [("plain, seed 0", temps["base"], C_COOL, "-")]
-        if "hard" in temps:
-            runs.append(("hard negatives, seed 0", temps["hard"], C_WARM, "-"))
+        assert abs(temps["hard"][-1] - final) < 0.05                # the log and the checkpoint agree
+        runs = [("with hard negatives (the default), seed 0", temps["hard"], C_WARM, "-")]
+        if "base" in temps:
+            runs.append(("without hard negatives, seed 0", temps["base"], C_COOL, "-"))
         finals = [v[-1] for v in temps.values()]
         picture_and_bullets(prs, "THE MODEL", f"Step 7: t during training, {w['scale0']:.1f} -> {final:.1f}",
                             fig_scale(os.path.join(tmp, "scale.png"), runs, ts, losses, final), Inches(2.75), [
             f"Left: t after every epoch (train_log.json). It climbs while the model is getting better at ranking, "
             f"then levels off at {final:.1f}.",
-            f"Right: the trained encoders frozen, only t changed, on 20 training batches of {batch}. The loss is "
+            f"Right: the trained encoders frozen, only t changed, on 20 training batches of {batch} (hard "
+            "negatives in, as in training). The loss is "
             f"lowest at t = {best:.1f}, and within 0.005 of that from {near.min():.1f} to {near.max():.1f}. So "
             f"{final:.1f} is at the bottom: it did not stop there only because the learning rate fell to 0.",
             f"Not a magic number: the {len(finals)} runs end between {min(finals):.1f} and {max(finals):.1f}. CLIP "
@@ -1849,7 +1906,7 @@ def model_section(prs, tmp, model, fresh, img_shapes, txt_shapes, logs):
         "opt.step()",
         "sched.step()",
     ], note=f"Batch {batch}, AdamW, learning rate up to 5e-4 then down (OneCycle), 40 epochs of 60,000 "
-            "pictures each. neg is None unless --hard-negatives.")
+            "pictures each. neg: the hard negatives (Results); None with --no-hard-negatives.")
 
 
 ERROR_KINDS = ["right", "the same words in another order", "a digit read wrong", "a colour read wrong",
@@ -1900,7 +1957,9 @@ def results_section(prs, tmp, model, hard, logs, evals):
     """Part 1's results as one story: one digit works, even a colour + digit never in training; two digits
     fail on word order, because random batches almost never contrast it; hard negatives put that contrast in."""
     from common import all_captions
-    section_slide(prs, "PART 1", "Results")
+    section_slide(prs, "PART 1", "Results",
+                  "First trained without hard negatives (python part1_mini_clip.py --no-hard-negatives), to see "
+                  "what goes wrong. Then with them, as the code does by default.")
     images_t, _, canonical_t = test_scenes(torch.device("cpu"))
     candidates = all_captions()
     n_one = sum(split_caption(c)[1] is None for c in candidates)
@@ -1921,12 +1980,13 @@ def results_section(prs, tmp, model, hard, logs, evals):
         ], top=Inches(1.85), size=16)
         picture(s, fig_training(os.path.join(tmp, "train.png"), curves), top=Inches(2.95), height=Inches(2.95))
         bullets(s, [
-            f"{len(lb['epoch'])} epochs, {sum(lb['seconds']) / 60:.0f} min on {short_device(lb['device'])}. "
+            f"Without hard negatives: {len(lb['epoch'])} epochs, {sum(lb['seconds']) / 60:.0f} min on "
+            f"{short_device(lb['device'])}. "
             "Middle: how often a training picture's own caption tops its batch. Right: the plain MNIST test digits "
             f"against \"a white 0\" ... \"a white 9\": {pct(eb['zero_shot_mnist'], 2)}, with no classifier trained.",
         ], top=Inches(6.05), size=14)
     else:
-        not_run_slide(prs, "RESULTS", "Training, and how we grade", ["python part1_mini_clip.py"],
+        not_run_slide(prs, "RESULTS", "Training, and how we grade", ["python part1_mini_clip.py --no-hard-negatives"],
                       "The training log")
 
     # ------------------------------------------------ one digit
@@ -1937,7 +1997,7 @@ def results_section(prs, tmp, model, hard, logs, evals):
         assert not mentions_held_out(seen_ex) and mentions_held_out(held_ex)
         s = blank(prs)
         header(s, "RESULTS", "One digit: a colour + digit never in training is still named")
-        end = table_block(s, Inches(1.95), ["one digit", "test pictures", "right"], [
+        end = table_block(s, Inches(1.95), ["one digit, without hard negatives", "test pictures", "right"], [
             [f"colour + digit shown in training, e.g. \"{seen_ex}\"", f"{seen['n']:,}", pct(seen["accuracy"])],
             [(f"colour + digit never in training, e.g. \"{held_ex}\"",), (f"{held['n']:,}",),
              (pct(held["accuracy"]),)],
@@ -1969,7 +2029,7 @@ def results_section(prs, tmp, model, hard, logs, evals):
                                             "for example: the picture is -> its top caption"], rows,
                           widths=[2.0, 0.8, 4.0], size=14, row_h=0.5, mono=False)
         bullets(s, [
-            f"Share of the {e['n']:,} two-digit test pictures.",
+            f"Share of the {e['n']:,} two-digit test pictures, without hard negatives.",
             "Two errors stand out: a digit read wrong, and the right words in the wrong order. The order can be "
             "fixed: next.",
         ], top=Emu(int(end) + Inches(0.3)), size=16)
@@ -2002,7 +2062,8 @@ def results_section(prs, tmp, model, hard, logs, evals):
         ("eq", EQ_HARD, 24),
         ("note", "z_ij = t x the cosine, as before. c-tilde_m: the M extra captions. They belong to no picture, so "
                  "they join the rows only. The same idea as NegCLIP, from the same paper (Yuksekgonul et al., 2023)."),
-        ("text", "One flag, everything else identical:  python part1_mini_clip.py --hard-negatives"),
+        ("text", "part1_mini_clip.py does this by default; --no-hard-negatives turns it off, everything else "
+                 "identical."),
     ], tmp)
 
     leak_from = "a blue 3 left of a red 2"
@@ -2035,7 +2096,7 @@ def results_section(prs, tmp, model, hard, logs, evals):
         header(s, "RESULTS", f"With hard negatives: two digits right {pct(b_['share']['right'], 0)} -> "
                              f"{pct(h_['share']['right'], 0)}")
         end = table_block(s, Inches(1.95), [f"the {b_['n']:,} two-digit test pictures, top caption",
-                                            "plain", "--hard-negatives"], rows,
+                                            "without", "with (default)"], rows,
                           widths=[2.6, 1.2, 1.4], size=15, row_h=0.42)
         said = [f"Word-order errors almost vanish ({pct(b_['share'][order])} -> {pct(h_['share'][order])}): "
                 "that is most of the gain."]
@@ -2086,8 +2147,8 @@ def build():
     prs.slide_width, prs.slide_height = W, H
     torch.manual_seed(0)
 
-    model = load_model(RUNS["base"])
-    hard = load_model(RUNS["hard"])
+    plain = load_model(RUNS["base"])                          # --no-hard-negatives: Results' "without"
+    hard = load_model(RUNS["hard"])                           # the default run: every slide before Results
     logs = {k: load_json(v, "train_log.json") for k, v in RUNS.items()}
     evals = {k: load_json(v, "eval.json") for k, v in RUNS.items()}
     fresh = P1.MiniCLIP().eval()                              # for shapes and sizes: no training needed
@@ -2139,15 +2200,15 @@ def build():
     ], size=15.5)
 
     # ---------------------------------------------------------------- picture -> tokens
-    tokens_section(prs, tmp, model, fresh, img_shapes, txt_shapes)
+    tokens_section(prs, tmp, hard, fresh, img_shapes, txt_shapes)
 
     # ---------------------------------------------------------------- the model
-    model_section(prs, tmp, model, fresh, img_shapes, txt_shapes, logs)
+    model_section(prs, tmp, hard, fresh, img_shapes, txt_shapes, logs)
 
     # ---------------------------------------------------------------- results
-    results_section(prs, tmp, model, hard, logs, evals)
+    results_section(prs, tmp, plain, hard, logs, evals)
 
-    part2(prs, tmp, model, n_params)
+    part2(prs, tmp, hard, n_params)
 
     prs.save(OUT)
     print(f"wrote {OUT}  ({len(prs.slides)} slides)")
@@ -2189,7 +2250,7 @@ def part2(prs, tmp, mini, mini_params):
     mini_macs = macs_counted(lambda: fresh.encode_images(torch.rand(1, 3, CANVAS, CANVAS)), patch_attention=True)
     assert mini_macs == macs_mini(fresh), (mini_macs, macs_mini(fresh))
     del eager
-    log = load_json(RUNS["base"], "train_log.json")
+    log = load_json(RUNS["hard"], "train_log.json")
     pairs_seen = (f"{len(log['epoch']) * (60_000 // 256) * 256 / 1e6:.1f} million made-up pairs seen"
                   if log else "made-up pairs")
     table_slide(prs, "PART 2", "Part 1's mini-CLIP, scaled up",

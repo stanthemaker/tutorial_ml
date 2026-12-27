@@ -1,9 +1,9 @@
 """Week 6 Part 1 - Mini-CLIP: one space for pictures and sentences.
 
-    python part1_mini_clip.py --check                     # test the code in seconds: no data, no training
-    python part1_mini_clip.py                             # train, then grade
-    python part1_mini_clip.py --hard-negatives            # the same, with shuffled captions as extra wrong answers
-    python part1_mini_clip.py --eval [--hard-negatives]   # grade the saved checkpoint, no training
+    python part1_mini_clip.py --check                        # test the code in seconds: no data, no training
+    python part1_mini_clip.py                                # train with hard negatives (WORD ORDER), then grade
+    python part1_mini_clip.py --no-hard-negatives            # the same without them: the plain CLIP loss
+    python part1_mini_clip.py --eval [--no-hard-negatives]   # grade the saved checkpoint, no training
     trackio show --project week6-image-text
 
 THE IDEA
@@ -68,12 +68,13 @@ scores 50%.
 
 The loss only teaches what the batch makes the model tell apart. In a batch of
 256 random captions there is almost never one with the same words as yours in
-another order, so nothing rewards reading the order, and the plain model does
-not learn it. Real CLIP has the same weakness.
+another order, so nothing rewards reading the order, and a model trained on
+random batches alone does not learn it. Real CLIP has the same weakness.
 
---hard-negatives puts those captions in the batch on purpose: for every
-two-digit caption, two shuffled copies (colours swapped, digits swapped) are
-added as extra wrong answers (see clip_loss). Everything else is unchanged.
+Hard negatives put those captions in the batch on purpose: for every two-digit
+caption, two shuffled copies (colours swapped, digits swapped) are added as
+extra wrong answers (see clip_loss). They are on by default; everything else is
+the same with --no-hard-negatives, which trains on random batches alone.
 
 One detail that matters: the word table starts as small as the position table
 (std 0.02, as in CLIP). nn.Embedding's default is std 1.0, 50 times larger; then
@@ -82,10 +83,10 @@ hard negatives.
 
 OUTPUT
 ------
-  checkpoints/part1_clip.pt              overwritten after every epoch (part1_clip_hard.pt with --hard-negatives)
-  results/part1_clip/train_log.json      per-epoch loss, accuracy, seconds
-  results/part1_clip/eval.json           the grades printed at the end
-  results/part1_clip/similarity_XX.png   the table above, for 8 test pictures, after epoch XX
+  checkpoints/part1_clip_hard.pt              overwritten after every epoch (part1_clip.pt with --no-hard-negatives)
+  results/part1_clip_hard/train_log.json      per-epoch loss, accuracy, seconds
+  results/part1_clip_hard/eval.json           the grades printed at the end
+  results/part1_clip_hard/similarity_XX.png   the table above, for 8 test pictures, after epoch XX
 """
 
 import argparse
@@ -227,7 +228,7 @@ def clip_loss(img, txt, scale, negatives=None):
     See THE LOSS at the top.
 
     negatives (M, 64), optional: extra captions that belong to no picture
-    (--hard-negatives). They become M extra columns, wrong for every picture.
+    (hard negatives, on unless --no-hard-negatives). They become M extra columns, wrong for every picture.
     They join the rows' question only: a caption with no picture has no
     column question of its own to ask."""
     logits = scale * img @ txt.T                             # (B, B): row i = picture i vs every caption
@@ -316,7 +317,7 @@ def word_order(model, images, canonical, device):
 
 @torch.no_grad()
 def evaluate(model, device, out):
-    """Every grade for the slides. Prints a table and writes results/part1_clip/eval.json."""
+    """Every grade for the slides. Prints a table and writes results/<name>/eval.json."""
     model.eval()
     grades = {"zero_shot_mnist": zero_shot_mnist(model, mnist_test_centred(device), device)}
 
@@ -366,13 +367,14 @@ def parse_args():
     p.add_argument("--patch", type=int, default=8)
     p.add_argument("--out-dim", type=int, default=64, help="size of the shared space")
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--hard-negatives", action="store_true",
-                   help="add every two-digit caption with its words shuffled as an extra wrong answer")
+    p.add_argument("--hard-negatives", action=argparse.BooleanOptionalAction, default=True,
+                   help="add every two-digit caption with its words shuffled as an extra wrong answer "
+                        "(on by default; --no-hard-negatives turns it off)")
     p.add_argument("--word-std", type=float, default=0.02,
                    help="spread of the word table at the start (nn.Embedding's own default is 1.0)")
     p.add_argument("--project", default="week6-image-text")
     p.add_argument("--name", default=None, help="checkpoint and results name "
-                   "(default: part1_clip, or part1_clip_hard with --hard-negatives)")
+                   "(default: part1_clip_hard, or part1_clip with --no-hard-negatives)")
     p.add_argument("--eval", action="store_true", help="grade the saved checkpoint, no training")
     p.add_argument("--check", action="store_true", help="test the code in seconds, no data")
     args = p.parse_args()
