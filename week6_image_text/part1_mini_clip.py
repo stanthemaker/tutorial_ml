@@ -220,6 +220,7 @@ class MiniCLIP(nn.Module):
         return img_token        
 
     def encode_text(self, ids):
+        # TODO: normalization: look up F.normalize 
         txt_token = self.text_encoder(ids)
         return txt_token
 
