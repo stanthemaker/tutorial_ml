@@ -171,7 +171,7 @@ class ImageEncoder(nn.Module):
         self.out = nn.Linear(dim, out_dim)
 
     def forward(self, x):
-        # TODO
+        # TODO: complete image encoder forward process
         h = self.patchify(x)                                 # (B, 128, 8, 8)
         # h = h.flatten(_).transpose(_, _)                   # (B, 64, 128): 64 tokens
         cls = self.cls.expand(len(x), -1, -1)                # cls hsa the shape of (B, 1, 128)
